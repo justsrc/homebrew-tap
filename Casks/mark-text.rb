@@ -1,9 +1,9 @@
 cask "mark-text" do
   arch arm: "arm64", intel: "x64"
 
-  version "0.23.0"
-  sha256 arm:   "d7e9ef4fc7c7f353003fc3f34d3a56514a8b05e19298a74ed6ce13c26fe2679f",
-         intel: "2f78980ea1c2fb7deea56a1fd61e97031457443be52631c09a1611cff5f71108"
+  version "0.24.0"
+  sha256 arm:   "726631145cf2255be9ae2e4fbe06ac81181bf44da8425e73da59c9c12469a5cf",
+         intel: "05acf2e446fb67af67df926fa2aca98b4d68404a94e92927ba9857aa15c8d970"
 
   url "https://github.com/marktext/marktext/releases/download/v#{version}/marktext-mac-#{arch}-#{version}.dmg"
   name "MarkText"
@@ -11,7 +11,7 @@ cask "mark-text" do
   homepage "https://github.com/marktext/marktext"
 
   auto_updates true
-  depends_on macos: :monterey
+  depends_on macos: :ventura
 
   app "MarkText.app"
 
