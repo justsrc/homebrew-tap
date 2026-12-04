@@ -83,8 +83,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           merge_base="$(git merge-base "origin/${GITHUB_BASE_REF}" HEAD)"
-          if git diff --name-only "$merge_base" HEAD -- '*.rb' |
-               grep -Ev '^(Casks/|cmd/|\.github/actions/)' | grep -q .
+          outside_cask_paths="$(
+            git diff --name-only "$merge_base" HEAD -- '*.rb' |
+              grep -Ev '^(Casks/|cmd/|\.github/actions/)' || true
+          )"
+          if [[ -n "$outside_cask_paths" ]]
           then
             echo "PR_SYNTAX_ONLY_FALLBACK=true" >> "$GITHUB_ENV"
           else
