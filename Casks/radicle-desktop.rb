@@ -1,6 +1,6 @@
 cask "radicle-desktop" do
-  version "0.19.0"
-  sha256 "4a84f6e182fd9c21bf79c4578398b8884aba70644c5125ba3d14b7d43e1965b6"
+  version "0.20.0"
+  sha256 "cf60645cce8d28da402d6c23501b2916abbe336853a194777061a6fef72e9eae"
 
   url "https://files.radicle.dev/releases/radicle-desktop/#{version}/radicle-desktop-aarch64.dmg"
   name "Radicle"
