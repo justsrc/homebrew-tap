@@ -130,6 +130,8 @@ jobs:
       # its `:all` bottle.
       pull-requests: write
       packages: write
+      attestations: write # for actions/attest
+      id-token: write # for actions/attest
     env:
       HOMEBREW_DEVELOPER: 1
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -258,6 +260,13 @@ jobs:
         if: steps.bottles.outputs.found == 'true'
         run: brew install skopeo
 
+      - name: Generate build provenance
+        id: attest
+        if: steps.bottles.outputs.found == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: "bottles/*.tar.gz"
+
       # Without `--warn-on-upload-failure` an upload that cannot happen (the
       # version tag already exists in the registry, or `skopeo inspect` fails)
       # aborts the step. That matters: `brew pr-upload` merges the new
@@ -266,9 +275,12 @@ jobs:
       # The bottle block is only pushed when the upload succeeded.
       - name: Merge and upload bottles
         if: steps.bottles.outputs.found == 'true'
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         working-directory: bottles
         run: |
-          brew pr-upload --root-url="https://ghcr.io/v2/${TAP_NAME}"
+          brew pr-upload --root-url="https://ghcr.io/v2/${TAP_NAME}" \
+            --attestation-bundle="$ATTESTATION_BUNDLE"
 
       - name: Push bottles
         if: steps.bottles.outputs.found == 'true'
