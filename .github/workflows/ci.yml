@@ -16,10 +16,12 @@
 #   avoid a full homebrew-cask clone per job. This tap has a handful of
 #   casks, so `setup-homebrew` cloning it in full is cheaper than the
 #   machinery. Revisit if the tap grows.
-# - `setup_runners` symlinks the checkout where upstream hardcodes
-#   Library/Taps/homebrew/homebrew-cask; the path here is derived from
-#   GITHUB_REPOSITORY with `homebrew-` stripped (`justsrc/homebrew-tap`
-#   -> `justsrc/tap`).
+# - `setup_runners` symlinks the checkout into the tap path brew
+#   computes from GITHUB_REPOSITORY (`Library/Taps/justsrc/homebrew-tap`),
+#   where upstream hardcodes the homebrew/homebrew-cask spelling of the
+#   same layout. Brew stores taps under the full repository name, so a
+#   symlink at the stripped tap name (`justsrc/tap`) points at a path
+#   brew never reads.
 # - The `test` job passes the qualified `matrix.testing_casks` as the
 #   test-bot positional name, not the bare `matrix.cask.token` upstream
 #   uses: test-bot qualifies bare names only against its default tap
@@ -147,8 +149,7 @@ jobs:
         env:
           REPOSITORY: ${{ github.repository }}
         run: |
-          tap_name="$(printf '%s' "$REPOSITORY" | sed 's#/homebrew-#/#')"
-          tap="$(brew --repository)/Library/Taps/${tap_name}"
+          tap="$(brew --repository)/Library/Taps/${REPOSITORY}"
           mkdir -p "$(dirname "${tap}")"
           rm -rf "${tap}"
           ln -s "${GITHUB_WORKSPACE}" "${tap}"
