@@ -1,18 +1,38 @@
-# Ported from Homebrew/homebrew-cask's CI workflow (Homebrew/cask/.github/workflows/ci.yml).
-# Note: `merge_group` trigger removed — this repo does not use a merge queue.
-# Note: renamed from `CI` (the homebrew-cask name) so `brew test-bot`'s rerun
-# cache, which looks up check suites under a workflow literally named `CI`,
-# resolves the formula CI workflow unambiguously.
-# Note: triggers are unfiltered, as upstream, so every pull request gets a
-# `cask conclusion` check (its matrix always includes tap-syntax legs, so it
-# reports even when a PR touches no casks). A pull request that changes Ruby
-# files outside `Casks/`, `cmd/` and `.github/actions/` cannot be inspected
-# by `--url` (generate-cask-ci-matrix odies on "wrong directory" Ruby files),
-# so its matrix falls back to the two-leg syntax-only matrix, as on push; the
-# formula CI workflow covers the formula side. The formula CI workflow
-# publishes the separate required `conclusion` check on every pull request,
-# so this workflow's rollup is named `cask conclusion` to keep the two
-# unambiguous, and it is already a required status check on `main`.
+# Ported from Homebrew/homebrew-cask's CI workflow
+# (Homebrew/homebrew-cask/.github/workflows/ci.yml).
+# Adaptations for this tap:
+# - `merge_group` trigger removed: this repo does not use a merge queue.
+# - Renamed from `CI` (the homebrew-cask name) to `Cask CI` so the formula
+#   workflow in tests.yml, which keeps the upstream name `CI`, stays the
+#   unambiguous target of the rerun-cache lookups keyed on that name.
+# - Triggers are unfiltered, as upstream, so every pull request gets a
+#   `cask conclusion` check alongside the formula workflow's `conclusion`.
+#   The rollup names differ so no pull request can get two producers of one
+#   required check. `cask conclusion` below passes a pull request that
+#   touches no casks (tap_syntax still runs), which is what makes it
+#   requireable without deadlocking non-cask pull requests.
+# - Upstream's git-cache seeding is not ported: the `git_cache` job, the
+#   scheduled git-cache.yml saver and the exact-hit restore dance exist to
+#   avoid a full homebrew-cask clone per job. This tap has a handful of
+#   casks, so `setup-homebrew` cloning it in full is cheaper than the
+#   machinery. Revisit if the tap grows.
+# - `setup_runners` symlinks the checkout where upstream hardcodes
+#   Library/Taps/homebrew/homebrew-cask; the path here is derived from
+#   GITHUB_REPOSITORY with `homebrew-` stripped (`justsrc/homebrew-tap`
+#   -> `justsrc/tap`).
+# - The `test` job passes the qualified `matrix.testing_casks` as the
+#   test-bot positional name, not the bare `matrix.cask.token` upstream
+#   uses: test-bot qualifies bare names only against its default tap
+#   (homebrew-cask), so a token that also exists there would test the
+#   wrong cask. Same name-form invariant as tests.yml.
+# - `HOMEBREW_SORBET_RECURSIVE` is not set on `tap_syntax`, matching
+#   tests.yml: test-bot disables it for the full-tap steps anyway.
+# - The `conclusion` gate is stricter than upstream's rollup (which only
+#   rejects failure/cancelled results): tap_syntax must succeed, package
+#   detection must succeed on pull requests, and casks queued for testing
+#   but assigned no runners fail the gate instead of passing untested.
+#   A skipped `test` job passes only when no casks were queued (push
+#   events, non-cask pull requests, cask deletions).
 name: Cask CI
 
 on:
@@ -43,6 +63,10 @@ env:
   HOMEBREW_NO_INSTALL_FROM_API: 1
   HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
 
+defaults:
+  run:
+    shell: bash -xeuo pipefail {0}
+
 concurrency:
   group: "${{ github.ref }}"
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -51,10 +75,111 @@ permissions:
   contents: read
 
 jobs:
-  generate-matrix:
-    outputs:
-      matrix: ${{ steps.generate-matrix.outputs.matrix }}
+  tap_syntax:
+    name: tap_syntax${{ case(matrix.stable, ' (stable)', '') }}
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        stable: [false, true]
+    steps:
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+        with:
+          core: false
+          cask: true
+          stable: ${{ matrix.stable }}
+
+      - name: Cache style cache
+        if: ${{ !matrix.stable }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/Homebrew/style
+          key: macos-style-cache-main-${{ github.sha }}
+          restore-keys: macos-style-cache-main-
+
+      - run: brew test-bot --only-tap-syntax ${STABLE:+"--stable"}
+        env:
+          STABLE: ${{ case(matrix.stable, '1', '') }}
+
+  packages_detect:
+    if: github.event_name == 'pull_request'
     runs-on: macos-latest
+    outputs:
+      testing_casks: ${{ steps.packages-detect.outputs.testing_casks }}
+      added_casks: ${{ steps.packages-detect.outputs.added_casks }}
+    steps:
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+        with:
+          core: false
+          cask: true
+
+      - run: brew test-bot --only-packages-detect
+        id: packages-detect
+
+  setup_runners:
+    needs: packages_detect
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (needs.packages_detect.result == 'success' && needs.packages_detect.outputs.testing_casks != ''))
+    outputs:
+      runners: ${{ steps.determine-runners.outputs.runners }}
+      runners_present: ${{ steps.determine-runners.outputs.runners_present }}
+    runs-on: macos-latest
+    steps:
+      # Not setup-homebrew: runner selection only needs the cask files at
+      # the tested revision, so update the runner's brew in place instead.
+      - name: Update Homebrew
+        run: |
+          repository="$(brew --repository)"
+          git -C "${repository}" config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+          git -C "${repository}" fetch --force --tags origin
+          git -C "${repository}" remote set-head origin --auto
+          git -C "${repository}" checkout --force -B main origin/HEAD
+
+      - name: Check out Pull Request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tap the checkout
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          tap_name="$(printf '%s' "$REPOSITORY" | sed 's#/homebrew-#/#')"
+          tap="$(brew --repository)/Library/Taps/${tap_name}"
+          mkdir -p "$(dirname "${tap}")"
+          rm -rf "${tap}"
+          ln -s "${GITHUB_WORKSPACE}" "${tap}"
+
+      - name: Determine runners for casks
+        id: determine-runners
+        env:
+          TESTING_CASKS: ${{ inputs.casks || needs.packages_detect.outputs.testing_casks }}
+          ADDED_CASKS: ${{ needs.packages_detect.outputs.added_casks }}
+          PULL_REQUEST_URL: ${{ github.event.pull_request.url }}
+          SKIP_INSTALL: ${{ inputs.skip_install && '1' || '' }}
+          NEW_CASK: ${{ inputs.new_cask && '1' || '' }}
+        run: |
+          brew determine-test-runners --cask "$TESTING_CASKS" "$ADDED_CASKS" \
+            ${PULL_REQUEST_URL:+--url="$PULL_REQUEST_URL"} ${SKIP_INSTALL:+"--skip-install"} ${NEW_CASK:+"--new"}
+
+  test:
+    name: ${{ matrix.name }}
+    needs: setup_runners
+    if: >-
+      !cancelled() && needs.setup_runners.result == 'success' &&
+      fromJson(needs.setup_runners.outputs.runners_present)
+    runs-on: ${{ matrix.runner }}
+    # The container image is generated by `brew determine-test-runners`
+    # and is the upstream `ghcr.io/homebrew/brew:main` tag, which is
+    # rebuilt on every upstream commit and cannot be pinned to a digest.
+    container: ${{ matrix.container || null }} # zizmor: ignore[unpinned-images]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.setup_runners.outputs.runners) }}
     steps:
       - name: Set up Homebrew
         id: set-up-homebrew
@@ -62,89 +187,7 @@ jobs:
         with:
           core: false
           cask: true
-
-      - name: Check out Pull Request
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Run brew config
-        run: brew config
-
-      # `generate-cask-ci-matrix --url` odies on a pull request that changes
-      # Ruby files outside `Casks/`, `cmd/` and `.github/actions/` (its
-      # "wrong directory" check), which would red `cask conclusion` on every
-      # formula-only pull request. Fall back to the syntax-only matrix (the
-      # two `tap_syntax` legs, as on push) for those; the formula CI
-      # workflow covers the formula side.
-      - name: Detect Ruby files outside the cask paths
-        id: detect-cask-fallback
-        if: github.event_name == 'pull_request'
-        run: |
-          merge_base="$(git merge-base "origin/${GITHUB_BASE_REF}" HEAD)"
-          outside_cask_paths="$(
-            git diff --name-only "$merge_base" HEAD -- '*.rb' |
-              grep -Ev '^(Casks/|cmd/|\.github/actions/)' || true
-          )"
-          if [[ -n "$outside_cask_paths" ]]
-          then
-            echo "PR_SYNTAX_ONLY_FALLBACK=true" >> "$GITHUB_ENV"
-          else
-            echo "PR_SYNTAX_ONLY_FALLBACK=false" >> "$GITHUB_ENV"
-          fi
-
-      - name: Generate CI matrix
-        id: generate-matrix
-        env:
-          INPUT_CASKS: ${{ github.event.inputs.casks }}
-          PULL_REQUEST_URL: ${{ github.event.pull_request.url }}
-        run: |
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]
-          then
-            # shellcheck disable=SC2086 # $INPUT_CASKS is a space-separated list of cask tokens
-            brew generate-cask-ci-matrix ${{ inputs.skip_install == true && '--skip-install' || '' }} ${{ inputs.new_cask == true && '--new' || '' }} --casks $INPUT_CASKS
-          elif [[ "${GITHUB_EVENT_NAME}" == "push" ]]
-          then
-            brew generate-cask-ci-matrix --syntax-only
-          else
-            # A pull request with Ruby files outside the cask paths would
-            # make `--url` odie ("Found Ruby files in wrong directory");
-            # run the syntax-only matrix for those instead.
-            if [[ "${PR_SYNTAX_ONLY_FALLBACK-}" == "true" ]]
-            then
-              brew generate-cask-ci-matrix --syntax-only
-            else
-              brew generate-cask-ci-matrix --url "$PULL_REQUEST_URL"
-            fi
-          fi
-
-  test:
-    name: ${{ matrix.name }}
-    needs: generate-matrix
-    runs-on: ${{ matrix.runner }}
-    # The container image is generated by `brew generate-cask-ci-matrix` and is
-    # the upstream `ghcr.io/homebrew/brew:main` tag, which is rebuilt on every
-    # upstream commit and cannot be pinned to a digest here.
-    container: ${{ matrix.container || null }} # zizmor: ignore[unpinned-images]
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
-    steps:
-      - name: Set up Homebrew
-        id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
-        with:
-          core: true
-          cask: true
-          stable: ${{ matrix.stable || false }}
-
-      # setup-homebrew blanks this via $GITHUB_ENV, which overrides workflow `env:`.
-      # Only steps that need it to load the pull request's cask by name keep it.
-      # The rest blank it again in their `env:` so formulae come from the API.
-      - name: Disable API installs
-        run: echo 'HOMEBREW_NO_INSTALL_FROM_API=1' >> "${GITHUB_ENV}"
+          stable: false
 
       - name: Enable debug mode
         run: |
@@ -159,46 +202,25 @@ jobs:
           persist-credentials: false
 
       - name: Clean up CI machine
-        if: runner.os == 'macOS' && !matrix.stable
+        if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_INSTALL_FROM_API: ""
         run: brew test-bot --cleanup --only-cleanup-before
 
+      # An archive stores the gems' path relative to the workspace, which
+      # differs between a container and a bare runner, so neither can
+      # restore the other's. `cache.yml` saves the bare runner's under
+      # the unsuffixed key.
       - name: Cache Homebrew Gems
         id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.set-up-homebrew.outputs.gems-path }}
-          key: ${{ matrix.runner }}-rubygems-${{ steps.set-up-homebrew.outputs.gems-hash }}
-          restore-keys: ${{ matrix.runner }}-rubygems-
-
-      - name: Cache style cache
-        if: runner.os == 'macOS' && !matrix.stable
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/Homebrew/style
-          key: macos-style-cache-${{ matrix.stable && 'stable-' || 'main-' }}${{ github.sha }}
-          restore-keys: macos-style-cache-${{ matrix.stable && 'stable-' || 'main-' }}
+          key: ${{ matrix.runner }}${{ matrix.container && '-container' || '' }}-rubygems-${{ steps.set-up-homebrew.outputs.gems-hash }}
+          restore-keys: ${{ matrix.runner }}${{ matrix.container && '-container' || '' }}-rubygems-
 
       - name: Run brew config
         run: brew config
-
-      - name: Run brew test-bot --only-tap-syntax
-        id: tap-syntax
-        env:
-          HOMEBREW_NO_INSTALL_FROM_API: ""
-        run: brew test-bot --tap '${{ matrix.tap }}' --only-tap-syntax ${{ matrix.stable && '--stable' || '' }}
-        if: always() && !matrix.cask
-
-      - name: Run brew fetch --cask ${{ matrix.cask.token }}
-        id: fetch
-        run: |
-          brew fetch --cask --retry --force ${{ join(matrix.fetch_args, ' ') }} '${{ matrix.tap }}/${{ matrix.cask.token }}'
-        timeout-minutes: 30
-        if: >
-          always() &&
-          contains(fromJSON('["success", "skipped"]'), steps.tap-syntax.outcome) &&
-          matrix.cask
 
       # On xcode-27, anything that starts CoreSimulator (e.g. `brew config`) launches
       # simdiskimaged, which then unmounts or moves other disk images while re-adding a
@@ -206,109 +228,84 @@ jobs:
       # Stop it after `brew config` and before any DMG is opened.
       # TODO: remove once the xcode-27 runner image no longer needs this.
       - name: Stop simdiskimaged
-        if: always() && matrix.runner == 'xcode-27' && steps.fetch.outcome == 'success'
+        if: matrix.runner == 'xcode-27'
         run: |
           sudo launchctl disable system/com.apple.CoreSimulator.simdiskimaged || true
           sudo launchctl bootout system/com.apple.CoreSimulator.simdiskimaged || true
           sudo pkill -x simdiskimaged || true
 
-      - name: Run brew audit --cask${{ (matrix.cask && ' ') || ' --tap ' }}${{ matrix.cask.token || matrix.tap }}
-        id: audit
+      - name: Run brew test-bot --only-casks
         env:
+          CASK: ${{ matrix.testing_casks }}
+          TEST_BOT_CASKS_ARGS: ${{ join(matrix.test_bot_args, ' ') }}
           HOMEBREW_NO_INSTALL_FROM_API: ""
-        run: |
-          brew audit --cask ${{ join(matrix.audit_args, ' ') }}${{ (matrix.cask && ' ') || ' --tap ' }}'${{ matrix.cask.token && format('{0}/{1}', matrix.tap, matrix.cask.token) || matrix.tap }}'
+        shell: bash
+        run: xargs -t brew test-bot --verbose "$CASK" <<<"$TEST_BOT_CASKS_ARGS"
         timeout-minutes: 30
-        if: >
-          always() &&
-          contains(fromJSON('["success", "skipped"]'), steps.tap-syntax.outcome) &&
-          (!matrix.cask || steps.fetch.outcome == 'success') &&
-          !matrix.skip_audit
-
-      - name: Gather cask information
-        id: info
-        env:
-          CASK_PATH: ${{ matrix.cask.path }}
-          HOMEBREW_NO_INSTALL_FROM_API: ""
-          TAP: ${{ matrix.tap }}
-        run: |
-          tap_cask_path="$(brew --repository "$TAP")/${CASK_PATH#./}"
-          echo "TAP_CASK_PATH=$tap_cask_path" >> "$GITHUB_ENV"
-          brew cask-ci info "$tap_cask_path"
-        if: always() && steps.fetch.outcome == 'success' && matrix.cask
-
-      - name: Uninstall conflicting formulae
-        run: |
-          read -r -a formula_conflicts_array <<< "$FORMULA_CONFLICTS"
-          brew uninstall --formula "${formula_conflicts_array[@]}"
-        if: ${{ always() && steps.info.outcome == 'success' && env.FORMULA_CONFLICTS != '' }}
-        timeout-minutes: 30
-
-      - name: Uninstall conflicting casks
-        run: |
-          read -r -a cask_conflicts_array <<< "$CASK_CONFLICTS"
-          brew uninstall --cask "${cask_conflicts_array[@]}"
-        if: ${{ always() && steps.info.outcome == 'success' && env.CASK_CONFLICTS != '' }}
-        timeout-minutes: 30
-
-      - name: Run brew uninstall --cask --force --zap ${{ matrix.cask.token }}
-        run: |
-          brew uninstall --cask --force --zap '${{ matrix.tap }}/${{ matrix.cask.token }}'
-        if: always() && steps.info.outcome == 'success'
-        timeout-minutes: 30
-
-      - name: Take snapshot of installed and running apps and services (macOS only)
-        id: snapshot
-        run: brew cask-ci snapshot
-        if: always() && steps.info.outcome == 'success' && runner.os == 'macOS'
-
-      - name: Run brew cask-ci install ${{ matrix.cask.token }}
-        id: install
-        env:
-          HOMEBREW_NO_INSTALL_FROM_API: ""
-        run: brew cask-ci install "$TAP_CASK_PATH"
-        if: >
-          always() && steps.info.outcome == 'success' &&
-          fromJSON(steps.info.outputs.macos_requirement_satisfied) &&
-          !matrix.skip_install
-        timeout-minutes: 30
-
-      - name: Check for missing zap paths
-        run: brew cask-ci zap-check "$TAP_CASK_PATH"
-        if: >
-          always() &&
-          steps.install.outcome == 'success' &&
-          runner.os == 'macOS'
-        continue-on-error: true
-        timeout-minutes: 10
-
-      - name: Run brew uninstall --cask ${{ matrix.cask.token }}
-        env:
-          HOMEBREW_NO_INSTALL_FROM_API: ""
-        run: brew uninstall --cask '${{ matrix.tap }}/${{ matrix.cask.token }}'
-        if: always() && steps.install.outcome == 'success' && !fromJSON(steps.info.outputs.manual_installer)
-        timeout-minutes: 30
-
-      - name: Uninstall cask dependencies
-        env:
-          HOMEBREW_NO_INSTALL_FROM_API: ""
-        run: |
-          read -r -a cask_dependencies_array <<< "$CASK_DEPENDENCIES"
-          brew uninstall --cask "${cask_dependencies_array[@]}"
-        if: ${{ always() && steps.install.outcome == 'success' && env.CASK_DEPENDENCIES != '' }}
-        timeout-minutes: 30
-
-      - name: Compare installed and running apps and services with snapshot (macOS only)
-        env:
-          HOMEBREW_NO_INSTALL_FROM_API: ""
-        run: brew cask-ci check "$TAP_CASK_PATH"
-        if: always() && steps.snapshot.outcome == 'success' && steps.install.outcome == 'success' && runner.os == 'macOS'
 
   conclusion:
     name: cask conclusion
-    needs: test
+    needs: [tap_syntax, packages_detect, setup_runners, test]
     runs-on: ubuntu-slim
     if: always()
     steps:
-      - name: Result
-        run: ${{ needs.test.result == 'success' }}
+      - name: Check CI results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAP_SYNTAX_RESULT: ${{ needs.tap_syntax.result }}
+          PACKAGES_DETECT_RESULT: ${{ needs.packages_detect.result }}
+          SETUP_RUNNERS_RESULT: ${{ needs.setup_runners.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          RUNNERS_PRESENT: ${{ needs.setup_runners.outputs.runners_present }}
+          TESTING_CASKS: ${{ inputs.casks || needs.packages_detect.outputs.testing_casks }}
+        run: |
+          fail() {
+            printf '::error ::%s\n' "$1"
+            exit 1
+          }
+
+          # No job may finish failure or cancelled.
+          for job_result in \
+            "tap_syntax=$TAP_SYNTAX_RESULT" \
+            "packages_detect=$PACKAGES_DETECT_RESULT" \
+            "setup_runners=$SETUP_RUNNERS_RESULT" \
+            "test=$TEST_RESULT"
+          do
+            job="${job_result%%=*}"
+            result="${job_result#*=}"
+            if [[ "$result" = "failure" || "$result" = "cancelled" ]]
+            then
+              fail "$job job $result."
+            fi
+          done
+
+          # tap_syntax has no designed skip path on any event.
+          if [[ "$TAP_SYNTAX_RESULT" != "success" ]]
+          then
+            fail "tap_syntax job finished $TAP_SYNTAX_RESULT, expected success."
+          fi
+
+          # packages_detect runs on every pull request by design; it is
+          # skipped only on push and workflow_dispatch.
+          if [[ "$EVENT_NAME" = "pull_request" && "$PACKAGES_DETECT_RESULT" != "success" ]]
+          then
+            fail "packages_detect job finished $PACKAGES_DETECT_RESULT, expected success on a pull request."
+          fi
+
+          if [[ "$TEST_RESULT" = "success" ]]
+          then
+            if [[ "$SETUP_RUNNERS_RESULT" != "success" || "${RUNNERS_PRESENT-}" != "true" ]]
+            then
+              fail "inconsistent state on the test success path."
+            fi
+            exit 0
+          fi
+
+          # `test` was skipped: designed only when no casks were queued.
+          # Queued casks with no runners (or a skipped setup_runners)
+          # would merge untested, so fail closed instead.
+          if [[ -n "${TESTING_CASKS-}" ]]
+          then
+            fail "casks queued for testing but not tested (setup_runners=$SETUP_RUNNERS_RESULT, runners_present=${RUNNERS_PRESENT-}): $TESTING_CASKS"
+          fi
+          exit 0
