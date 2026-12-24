@@ -14,6 +14,13 @@ on:
 
 permissions: {}
 
+# Bumps push branches and open PRs incrementally, so queue runs instead of
+# cancelling one mid-flight (as a push-triggered run or a manual dispatch
+# overlapping the schedule otherwise could).
+concurrency:
+  group: autobump
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash -xeuo pipefail {0}
