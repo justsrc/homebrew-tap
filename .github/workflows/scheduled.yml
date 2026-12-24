@@ -17,26 +17,54 @@ jobs:
     runs-on: macos-26
     env:
       HOMEBREW_DEVELOPER: 1
-      CASKS: alacritty mark-text radicle-desktop
+      HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
     steps:
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@b5774e604ae5b43db5b6eb59a831cb604f1ce660 # 2026.12.07.1
+        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
         with:
           core: false
           cask: true
+
+      # Derive the lists from the tap itself, qualified with the tap name so
+      # a token that also exists in homebrew-core or homebrew-cask still
+      # resolves to this tap's package.
+      - name: Set package lists
+        env:
+          REPOSITORY_PATH: ${{ steps.set-up-homebrew.outputs.repository-path }}
+          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
+        run: |
+          casks="$(find "${REPOSITORY_PATH}/Casks" -type f -name '*.rb' -exec basename -s '.rb' {} + | sort | paste -sd' ' -)"
+          formulae="$(find "${REPOSITORY_PATH}/Formula" -type f -name '*.rb' -exec basename -s '.rb' {} + | sort | paste -sd' ' -)"
+          echo "CASKS=$(printf '%s' "$casks" | sed "s#[^ ]*#${TAP_NAME}/&#g")" >> "${GITHUB_ENV}"
+          echo "FORMULAE=$(printf '%s' "$formulae" | sed "s#[^ ]*#${TAP_NAME}/&#g")" >> "${GITHUB_ENV}"
 
       - name: Check casks for archived sources
         run: |
           read -r -a CASKS_ARR <<< "$CASKS"
           brew audit --cask --online --skip-style --only github_repository_archived,gitlab_repository_archived "${CASKS_ARR[@]}"
 
+      - name: Check formulae for archived sources
+        run: |
+          read -r -a FORMULAE_ARR <<< "$FORMULAE"
+          brew audit --formula --online --skip-style --only github_repository_archived,gitlab_repository_archived "${FORMULAE_ARR[@]}"
+
       - name: Check casks for unavailable homepages
         run: |
           read -r -a CASKS_ARR <<< "$CASKS"
           brew audit --cask --online --skip-style --only homepage "${CASKS_ARR[@]}"
 
+      - name: Check formulae for unavailable homepages
+        run: |
+          read -r -a FORMULAE_ARR <<< "$FORMULAE"
+          brew audit --formula --online --skip-style --only homepage "${FORMULAE_ARR[@]}"
+
       - name: Check casks for missing sources
         run: |
           read -r -a CASKS_ARR <<< "$CASKS"
           brew fetch --cask "${CASKS_ARR[@]}"
+
+      - name: Check formulae for missing sources
+        run: |
+          read -r -a FORMULAE_ARR <<< "$FORMULAE"
+          brew fetch --formula "${FORMULAE_ARR[@]}"

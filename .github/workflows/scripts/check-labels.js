@@ -7,7 +7,7 @@
 // `CI-published-bottle-commits` label is ignored as well: this workflow has
 // no bottles-fetch step (removed), and treating the label as syntax-only
 // would let a labelled PR go green without any formula tests.
-module.exports = async ({github, context, core}, formulae_detect, dependent_testing) => {
+module.exports = async ({github, context, core}, packages_detect, dependent_testing) => {
     const deps_suffix = dependent_testing ? '-deps' : ''
 
     const { data: { labels: labels } } = await github.rest.pulls.get({
@@ -42,7 +42,7 @@ module.exports = async ({github, context, core}, formulae_detect, dependent_test
       core.setOutput('fail-fast', true)
     }
 
-    // Upstream parity: `!formulae_detect.testing_formulae` keeps upstream's
+    // Upstream parity: `!packages_detect.testing_formulae` keeps upstream's
     // string truthiness; the call sites in tests.yml guarantee that empty or
     // unset env values become `''` (never `'undefined'`). Dependent testing
     // is deliberately keyed on non-empty testing formulae: with none there is
@@ -50,7 +50,7 @@ module.exports = async ({github, context, core}, formulae_detect, dependent_test
     if (label_names.includes('CI-skip-dependents')) {
       console.log('CI-skip-dependents label found. Skipping brew test-bot --only-formulae-dependents.')
       core.setOutput('test-dependents', false)
-    } else if (!formulae_detect.testing_formulae) {
+    } else if (!packages_detect.testing_formulae) {
       console.log('No testing formulae found. Skipping brew test-bot --only-formulae-dependents.')
       core.setOutput('test-dependents', false)
     } else {
