@@ -22,6 +22,9 @@
 #   same layout. Brew stores taps under the full repository name, so a
 #   symlink at the stripped tap name (`justsrc/tap`) points at a path
 #   brew never reads.
+# - `setup_runners` trusts the tap explicitly. It skips
+#   `setup-homebrew`, and brew refuses to load casks from an untrusted
+#   third-party tap while trusting homebrew-cask by definition.
 # - The `test` job passes the qualified `matrix.testing_casks` as the
 #   test-bot positional name, not the bare `matrix.cask.token` upstream
 #   uses: test-bot qualifies bare names only against its default tap
@@ -153,6 +156,13 @@ jobs:
           mkdir -p "$(dirname "${tap}")"
           rm -rf "${tap}"
           ln -s "${GITHUB_WORKSPACE}" "${tap}"
+
+      - name: Trust the tap
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          tap_name="$(printf '%s' "$REPOSITORY" | sed 's#/homebrew-#/#')"
+          brew trust "${tap_name}"
 
       - name: Determine runners for casks
         id: determine-runners
