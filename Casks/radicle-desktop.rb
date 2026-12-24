@@ -26,6 +26,7 @@ cask "radicle-desktop" do
   zap trash: [
     "~/Library/Application Support/xyz.radicle.desktop",
     "~/Library/Caches/xyz.radicle.desktop",
+    "~/Library/Logs/xyz.radicle.desktop",
     "~/Library/WebKit/xyz.radicle.desktop",
   ]
 end
